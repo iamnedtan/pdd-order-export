@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDD Order Export</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --red:     #e4393c;
+      --red-dk:  #c42b2e;
+      --orange:  #ff6000;
+      --bg:      #fff8f0;
+      --surface: #ffffff;
+      --border:  #f0e0d6;
+      --text:    #1a1a1a;
+      --muted:   #888;
+      --green:   #2e9e5b;
+      --shadow:  0 2px 12px rgba(228,57,60,.12);
+    }
+
+    body {
+      width: 320px;
+      font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+
+    /* ── Header ── */
+    .header {
+      background: linear-gradient(135deg, var(--red) 0%, var(--orange) 100%);
+      padding: 14px 16px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .logo {
+      width: 32px; height: 32px;
+      background: rgba(255,255,255,.2);
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px;
+    }
+    .header-text h1 {
+      font-size: 15px; font-weight: 700;
+      color: #fff; line-height: 1.2;
+    }
+    .header-text p {
+      font-size: 11px; color: rgba(255,255,255,.75);
+      margin-top: 2px;
+    }
+
+    /* ── Body ── */
+    .body { padding: 14px 16px; }
+
+    /* ── Status card ── */
+    .status-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+    }
+    .status-row {
+      display: flex; align-items: center; gap: 8px;
+    }
+    .dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--muted); flex-shrink: 0;
+      transition: background .3s;
+    }
+    .dot.green  { background: var(--green); }
+    .dot.red    { background: var(--red); }
+    .dot.pulse  { animation: pulse 1s ease-in-out infinite; }
+    @keyframes pulse {
+      0%,100% { opacity: 1; }
+      50%      { opacity: .35; }
+    }
+
+    .status-label {
+      font-size: 12px; color: var(--muted);
+      line-height: 1.4;
+    }
+    .status-label strong { color: var(--text); }
+
+    .progress-bar-wrap {
+      margin-top: 10px;
+      height: 4px; border-radius: 4px;
+      background: var(--border);
+      overflow: hidden;
+      display: none;
+    }
+    .progress-bar-wrap.show { display: block; }
+    .progress-bar {
+      height: 100%; border-radius: 4px;
+      background: linear-gradient(90deg, var(--red), var(--orange));
+      width: 0%;
+      transition: width .4s;
+      animation: shimmer 1.5s linear infinite;
+    }
+    @keyframes shimmer {
+      0%   { filter: brightness(1); }
+      50%  { filter: brightness(1.2); }
+      100% { filter: brightness(1); }
+    }
+
+    .count-badge {
+      display: inline-block;
+      background: var(--red);
+      color: #fff;
+      font-size: 11px; font-weight: 700;
+      padding: 1px 7px; border-radius: 20px;
+      margin-left: 6px;
+    }
+
+    /* ── Buttons ── */
+    .btn {
+      width: 100%;
+      padding: 11px 16px;
+      border: none; border-radius: 8px;
+      font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: opacity .15s, transform .1s;
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .btn:active { transform: scale(.97); }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--red), var(--orange));
+      color: #fff;
+      box-shadow: 0 3px 10px rgba(228,57,60,.35);
+    }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--red);
+      border: 1.5px solid var(--red);
+      margin-top: 8px;
+    }
+    .btn-danger {
+      background: #fff0f0;
+      color: var(--red);
+      border: 1.5px solid #f5c6c7;
+      margin-top: 8px;
+    }
+
+    /* ── Divider ── */
+    .divider {
+      display: flex; align-items: center; gap: 8px;
+      margin: 12px 0;
+    }
+    .divider hr { flex: 1; border: none; border-top: 1px solid var(--border); }
+    .divider span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+
+    /* ── Steps ── */
+    .steps {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .steps h3 {
+      font-size: 11px; font-weight: 700;
+      color: var(--muted); text-transform: uppercase;
+      letter-spacing: .06em; margin-bottom: 10px;
+    }
+    .step {
+      display: flex; gap: 10px; margin-bottom: 8px;
+    }
+    .step:last-child { margin-bottom: 0; }
+    .step-num {
+      width: 18px; height: 18px; border-radius: 50%;
+      background: var(--red); color: #fff;
+      font-size: 10px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0; margin-top: 1px;
+    }
+    .step p { font-size: 12px; line-height: 1.5; color: #444; }
+    .step p a { color: var(--red); text-decoration: none; }
+
+    /* ── Toast ── */
+    .toast {
+      position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+      background: #1a1a1a; color: #fff;
+      padding: 8px 16px; border-radius: 20px;
+      font-size: 12px; white-space: nowrap;
+      opacity: 0; transition: opacity .3s;
+      pointer-events: none; z-index: 9999;
+    }
+    .toast.show { opacity: 1; }
+    .toast.success { background: var(--green); }
+    .toast.error   { background: var(--red); }
+
+    /* ── Footer ── */
+    .footer {
+      font-size: 10px; color: var(--muted);
+      text-align: center; padding: 0 0 14px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <div class="logo">🛒</div>
+    <div class="header-text">
+      <h1>拼多多订单导出</h1>
+      <p>PDD Order Export</p>
+    </div>
+  </div>
+
+  <div class="body">
+
+    <!-- Status card -->
+    <div class="status-card">
+      <div class="status-row">
+        <div class="dot" id="dot"></div>
+        <div class="status-label" id="status-label">检查页面中… / Checking page…</div>
+      </div>
+      <div class="progress-bar-wrap" id="progress-wrap">
+        <div class="progress-bar" id="progress-bar"></div>
+      </div>
+    </div>
+
+    <!-- Date range slider -->
+    <div class="status-card target-row">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+        <label style="font-size:12px;color:var(--muted)">时间范围 / Date Range</label>
+        <span id="date-val" style="font-size:14px;font-weight:700;color:var(--red)">60 天</span>
+      </div>
+      <input type="range" id="date-slider" min="7" max="180" value="60"
+             style="width:100%;accent-color:var(--red);height:4px;cursor:pointer">
+      <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-top:2px">
+        <span>7 天</span>
+        <label style="cursor:pointer;display:flex;align-items:center;gap:3px;font-size:11px;color:var(--text)">
+          <input type="checkbox" id="date-all"> 全部 / ALL
+        </label>
+        <span>180 天 (6个月)</span>
+      </div>
+      <div id="date-range" style="font-size:11px;color:var(--muted);margin-top:4px;text-align:center"></div>
+      <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
+        <label style="font-size:12px;color:var(--muted)">汇率 (CNY→SGD)</label>
+        <input type="number" id="rate-input" step="0.0001" value="0.19"
+               style="width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;margin-top:4px">
+      </div>
+      <div style="margin-top:8px">
+        <label style="font-size:12px;color:var(--muted)">最多订单数 / Max Orders (0=不限)</label>
+        <input type="number" id="max-orders-input" min="0" value="0"
+               style="width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;margin-top:4px">
+      </div>
+    </div>
+
+    <!-- Primary action -->
+    <button class="btn btn-primary" id="btn-start" disabled>
+      <span>⬇</span> 自动滚动并导出 / Auto-scroll &amp; Export
+    </button>
+
+    <button class="btn btn-danger" id="btn-stop" style="display:none">
+      ⏹ 停止 / Stop
+    </button>
+
+    <div class="divider">
+      <hr><span>或 / OR</span><hr>
+    </div>
+
+    <button class="btn btn-secondary" id="btn-extract" disabled>
+      📋 仅导出当前订单 / Export loaded orders
+    </button>
+
+    <button class="btn btn-secondary" id="btn-debug" style="margin-top:8px;font-size:11px;opacity:.7">
+      🔍 诊断 / Diagnose (open DevTools console first)
+    </button>
+
+    <!-- Steps guide -->
+    <div class="divider" style="margin-top:14px">
+      <hr><span>使用说明 / How to use</span><hr>
+    </div>
+
+    <div class="steps">
+      <h3>步骤 / Steps</h3>
+      <div class="step">
+        <div class="step-num">1</div>
+        <p>访问 <a href="https://mobile.pinduoduo.com/" target="_blank">mobile.pinduoduo.com</a> 并登录</p>
+      </div>
+      <div class="step">
+        <div class="step-num">2</div>
+        <p>打开"我的订单 → 查看全部"页面</p>
+      </div>
+      <div class="step">
+        <div class="step-num">3</div>
+        <p>点击"自动滚动并导出"——插件将自动加载全部订单并下载 CSV</p>
+      </div>
+      <div class="step">
+        <div class="step-num">4</div>
+        <p>或手动滚动到底部后点击"仅导出当前订单"</p>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="footer">v1.0 · Based on zodiac1111/Pinduoduo-buyer-order-export</div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
