@@ -51,7 +51,9 @@ Scroll to the bottom of your orders list yourself, then click **仅导出当前�
 ## Notes
 
 - Supports regular orders (type 1) and 多多买菜 grocery orders (type 2)
-- The auto-scroll stops automatically once no new orders load for ~6 seconds
+- With a date range set, auto-scroll stops as soon as it reaches orders older than the range
+- Otherwise it stops once no new orders load for ~6 seconds
+- After updating the extension, reload it in `chrome://extensions/` and refresh the orders page
 - Large order histories (1000+) may take a minute or two to load
 
 ---

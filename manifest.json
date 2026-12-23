@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "拼多多订单导出 / PDD Order Export",
-  "version": "5.0.0",
-  "description": "Export your Pinduoduo buyer orders to CSV from mobile.pinduoduo.com",
+  "version": "5.1.0",
+  "description": "Export your Pinduoduo buyer orders to XLSX from mobile.pinduoduo.com",
   "permissions": [
     "activeTab",
     "scripting",

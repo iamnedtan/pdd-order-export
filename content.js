@@ -1,4 +1,4 @@
-// PDD Order Export - content bridge v6
+// PDD Order Export - content bridge v7
 
 (function() {
   if (window.__pddBridge) return;
@@ -49,77 +49,48 @@
   }
 
   // ── Auto-scroll ────────────────────────────────────────────────────────────
-  let running=false, scrollT=null, checkT=null, lastN=0, stable=0;
-
-  async function getCount(tabId) {
-    const r = await bgMsg({ action: 'get_order_count', tabId });
-    return r?.count || 0;
-  }
-
-  async function fetchAllPages(tabId) {
-    const r = await bgMsg({ action: 'fetch_all_pages', tabId });
-    return r?.count || 0;
-  }
-
-  // Scroll phases:
-  // 1. Jump to top (triggers re-render of top items, network may re-fire)
-  // 2. Scroll DOWN slowly until no new orders appear (loads all pages)
-  // 3. Scroll UP slowly (re-renders virtualized items that were unmounted)
-  // 4. Done — extract
+  // 1. Scroll down until the date range or max order count is covered, or no
+  //    more orders load.
+  // 2. Fetch orders that scrolling missed (the first ones are not sent by the API).
+  // 3. Export.
+  let running=false, runId=0, scrollT=null, checkT=null;
 
   function startScroll(tabId, onDone, onProg) {
-    const apiExtra = 10; // API replay always adds ~10 SSR'd orders
-    running=true; lastN=0; stable=0;
-    let phase = 'down'; // 'down' | 'up' | 'apiReplay' | 'done'
-    let upSteps = 0;
+    const run = ++runId;
+    const cutoff = currentDateFilter > 0
+      ? Math.floor(Date.now() / 1000) - currentDateFilter * 86400 : 0;
+    let lastN = 0, stable = 0, busy = false;
+    running = true;
 
     window.scrollTo(0, 0);
+    scrollT = setInterval(() => window.scrollBy(0, window.innerHeight), 250);
 
-    setTimeout(() => {
-      scrollT = setInterval(() => {
-        if (phase === 'down') {
-          window.scrollBy(0, window.innerHeight);
-        } else if (phase === 'up') {
-          window.scrollBy(0, -window.innerHeight * 0.6);
-          upSteps++;
-          if (window.scrollY <= 100 || upSteps > 60) {
-            phase = 'done';
-            clearInterval(scrollT); scrollT = null;
-            setTimeout(() => { stopScroll(); onDone(); }, 1500);
-          }
-        }
-      }, 250);
+    checkT = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      const s = await bgMsg({ action: 'get_status', tabId, cutoff });
+      busy = false;
+      if (run !== runId || !running) return;
 
-      checkT = setInterval(async () => {
-        const n = await getCount(tabId);
-        onProg(n, phase);
-          if (phase === 'down' && currentMaxOrders > 0 && n >= currentMaxOrders) {
-            stopScroll(); onDone(); return;
-          }
-          if (phase === 'down') {
-            if (n > 0 && n === lastN) {
-            if (++stable >= 5) {
-              phase = 'apiReplay';
-              stable = 0;
-              onProg(n, 'apiReplay');
-              fetchAllPages(tabId).then(finalCount => {
-                onProg(finalCount, 'done');
-                stopScroll();
-                onDone();
-              });
-            }
-          } else {
-            stable = 0;
-            lastN = n;
-          }
-        }
-      }, 800);
-    }, 500);
+      const n = s?.count || 0;
+      onProg(n, 'down');
+      stable = n > 0 && n === lastN ? stable + 1 : 0;
+      lastN = n;
+      const enough = s?.reachedCutoff || (currentMaxOrders > 0 && n >= currentMaxOrders);
+      if (!enough && stable < 5) return;
+
+      clearInterval(scrollT); clearInterval(checkT);
+      onProg(n, 'apiReplay');
+      await bgMsg({ action: 'fetch_missing', tabId, cutoff });
+      if (run !== runId || !running) return; // stopped by user
+      stopScroll();
+      onDone();
+    }, 800);
   }
 
   function stopScroll() {
     clearInterval(scrollT); clearInterval(checkT);
-    scrollT=checkT=null; running=false;
+    scrollT=checkT=null; running=false; runId++;
   }
 
   // ── Message handler ────────────────────────────────────────────────────────
@@ -182,5 +153,5 @@
     }
   });
 
-  console.log('[PDD Export] Bridge v6 loaded');
+  console.log('[PDD Export] Bridge v7 loaded');
 })();

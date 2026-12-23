@@ -2,28 +2,60 @@
   if (window.__pddMain) return;
   window.__pddMain = true;
 
+  // Every order captured so far. This must stay our own array: never alias it to
+  // PDD's React state, or orders missing from that state get lost.
   window.__pddOrders = [];
-  const __seen = new Set();
+  const __index = new Map(); // order key -> position in __pddOrders
 
+  function goodsOf(o) { return o.order_goods || o.orderGoods || []; }
+
+  function orderKey(o) {
+    if (!o || typeof o !== 'object') return '';
+    const sub = Array.isArray(o.orders) ? o.orders[0] : null; // grocery orders nest the SN
+    return String(o.order_sn || o.orderSn || sub?.order_sn || sub?.orderSn || '');
+  }
+
+  function isOrder(o) {
+    return !!orderKey(o) && !!(o.order_goods || o.orderGoods || o.type != null || Array.isArray(o.orders));
+  }
+
+  // Check every element: one unusual order at the top must not hide the whole list.
   function isOrderList(arr) {
-    if (!Array.isArray(arr) || arr.length === 0) return false;
-    const f = arr[0];
-    return f && (f.order_sn || f.orderSn) && (f.order_goods || f.orderGoods || f.type != null);
+    return Array.isArray(arr) && arr.some(isOrder);
+  }
+
+  function orderTs(o) {
+    const t = Number(o.order_time ?? o.orderTime ?? 0);
+    if (t > 0) return t;
+    const p = parseInt(String(o.sort_id || o.sortId || '').slice(0, 10), 10);
+    return p > 1000000000 ? p : 0;
   }
 
   function mergeOrders(list) {
     if (!isOrderList(list)) return 0;
     let added = 0;
     for (const item of list) {
-      const key = item.order_sn || item.orderSn || JSON.stringify(item).slice(0, 80);
-      if (!__seen.has(key)) {
-        __seen.add(key);
+      if (!isOrder(item)) continue;
+      const key = orderKey(item);
+      const at = __index.get(key);
+      if (at === undefined) {
+        __index.set(key, window.__pddOrders.length);
         window.__pddOrders.push(item);
         added++;
+      } else if (!goodsOf(window.__pddOrders[at]).length && goodsOf(item).length) {
+        window.__pddOrders[at] = item; // same order, more detail
       }
     }
     if (added) console.log(`[PDD Export] +${added} orders (total: ${window.__pddOrders.length})`);
     return added;
+  }
+
+  // Lists are newest first, so the end of the list shows how far back we are.
+  // Require the last 3 to be old, so one out-of-place order cannot stop loading.
+  function listReachedCutoff(list, cutoff) {
+    if (!(cutoff > 0) || !list) return false;
+    const times = list.map(orderTs).filter(t => t > 0).slice(-3);
+    return times.length > 0 && times.every(t => t < cutoff);
   }
 
   function digObj(obj, depth) {
@@ -47,123 +79,109 @@
     return false;
   }
 
-  // ── API endpoint capture (deferred until response confirms orders) ────────
+  // ── API endpoint capture ──────────────────────────────────────────────────
   window.__pddApiEndpoint = null;
-  let __pendingEndpoint = null;
 
-  function setPendingEndpoint(url, method, headers, body) {
-    if (window.__pddApiEndpoint) return;
-    if (!url || !url.toLowerCase().includes('order')) return;
+  function isOrderUrl(url) { return String(url || '').toLowerCase().includes('order'); }
 
-    const isGet = !method || String(method).toUpperCase() === 'GET';
-    const actualMethod = isGet ? 'GET' : (method || 'POST');
-
-    let h = {};
+  function makeEndpoint(url, method, headers, body) {
+    const m = String(method || 'GET').toUpperCase();
+    const h = {};
     try {
-      if (headers && typeof headers === 'object') {
-        if (headers.forEach) headers.forEach((v, k) => { h[k] = v; });
-        else Object.assign(h, headers);
-      }
+      if (headers && typeof headers.forEach === 'function' && !Array.isArray(headers)) headers.forEach((v, k) => { h[k] = v; });
+      else if (Array.isArray(headers)) headers.forEach(([k, v]) => { h[k] = v; });
+      else if (headers) Object.assign(h, headers);
     } catch(_) {}
+    let bodyTemplate = '';
+    if (m !== 'GET') {
+      if (typeof body === 'string') bodyTemplate = body;
+      else if (body) { try { bodyTemplate = JSON.stringify(body); } catch(_) {} }
+    }
+    return { url: new URL(url, location.href).toString(), method: m, headers: h, bodyTemplate };
+  }
 
-    let bodyStr = '';
-    if (!isGet) {
-      if (typeof body === 'string') bodyStr = body;
-      else if (body && typeof body === 'object') {
-        try { bodyStr = JSON.stringify(body); } catch(_) {}
+  // Keep the latest request whose response really contained an order list.
+  function handleOrderResponse(json, endpoint) {
+    digObj(json, 0);
+    if (hasOrderArrays(json, 0)) window.__pddApiEndpoint = endpoint;
+  }
+
+  // ── Server-rendered first page ────────────────────────────────────────────
+  // The first orders come embedded in the HTML, not from the order API.
+  function parseRawData(html) {
+    const m = /window\.rawData\s*=\s*\{/.exec(html);
+    if (!m) return null;
+    const start = m.index + m[0].length - 1;
+    let depth = 0, inStr = false;
+    for (let i = start; i < html.length; i++) {
+      const c = html[i];
+      if (inStr) {
+        if (c === '\\') i++;
+        else if (c === '"') inStr = false;
+      } else if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        try { return JSON.parse(html.slice(start, i + 1)); } catch(_) { return null; }
       }
     }
-
-    __pendingEndpoint = { url, method: actualMethod, headers: h, bodyTemplate: bodyStr };
+    return null;
   }
 
-  function confirmEndpoint() {
-    if (window.__pddApiEndpoint) return;
-    if (!__pendingEndpoint) return;
-    window.__pddApiEndpoint = __pendingEndpoint;
-    __pendingEndpoint = null;
-    console.log('[PDD Export] Captured API endpoint:', window.__pddApiEndpoint.method, window.__pddApiEndpoint.url);
-  }
-
-  // ── Fetch raw server HTML to get SSR data (before React modifies it) ────
-  (function fetchRawHTML() {
+  async function fetchFirstPageHTML() {
     try {
-      fetch(location.href, { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-        .then(function(r) { return r.text(); })
-        .then(function(html) {
-          // Look for rawData with goodsSet in the raw HTML
-          var match = html.match(/window\.rawData\s*=\s*(\{[\s\S]+?\});/);
-          if (match) {
-            try {
-              var data = JSON.parse(match[1]);
-              if (data.goodsSet && data.goodsList) {
-                console.log('[PDD Export] Fetched raw HTML: found goodsSet with', data.goodsList.length, 'items');
-              } else {
-                console.log('[PDD Export] Fetched raw HTML: rawData has keys:', Object.keys(data).slice(0,20));
-              }
-            } catch(e) {
-              console.log('[PDD Export] Failed to parse rawData from HTML:', e.message);
-            }
-          } else {
-            console.log('[PDD Export] No rawData found in fetched HTML');
-          }
-        })
-        .catch(function(e) { console.log('[PDD Export] fetch raw HTML error:', e.message); });
-    } catch(e) {}
-  })();
+      const res = await _origFetch.call(window, location.href, { credentials: 'include' });
+      const data = parseRawData(await res.text());
+      if (data) digObj(data, 0);
+      else console.log('[PDD Export] No rawData in page HTML');
+    } catch(e) { console.warn('[PDD Export] first page HTML error:', e); }
+  }
 
   // ── Single fetch interceptor ──────────────────────────────────────────────
   const _origFetch = window.fetch;
   window.fetch = async function(...args) {
-    const url = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
+    const req = args[0];
+    const isRequest = !!req && typeof req === 'object' && 'url' in req;
+    const url = isRequest ? req.url : String(req);
     const opts = args[1] || {};
-
-    if (url.toLowerCase().includes('order')) {
-      setPendingEndpoint(url, opts.method, opts.headers, opts.body);
-      const res = await _origFetch.apply(this, args);
-      try {
-        res.clone().json().then(j => {
-          const before = window.__pddOrders.length;
-          digObj(j, 0);
-          if (window.__pddOrders.length > before) confirmEndpoint();
-        }).catch(() => {});
-      } catch(_) {}
-      return res;
-    }
-
     const res = await _origFetch.apply(this, args);
+
+    if (isOrderUrl(url)) {
+      try {
+        const endpoint = makeEndpoint(url, opts.method || (isRequest && req.method),
+          opts.headers || (isRequest && req.headers), opts.body);
+        res.clone().json().then(j => handleOrderResponse(j, endpoint)).catch(() => {});
+      } catch(_) {}
+    }
     return res;
   };
 
   // ── XHR interceptor ──────────────────────────────────────────────────────
   const _origOpen = XMLHttpRequest.prototype.open;
   const _origSend = XMLHttpRequest.prototype.send;
+  const _origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
 
   XMLHttpRequest.prototype.open = function(method, url) {
-    this.__pddUrl = typeof url === 'string' ? url : '';
+    this.__pddUrl = String(url || '');
+    this.__pddHeaders = {};
     this.__pddMethod = method;
     return _origOpen.apply(this, arguments);
   };
 
+  XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+    if (this.__pddHeaders) this.__pddHeaders[name] = value;
+    return _origSetHeader.apply(this, arguments);
+  };
+
   XMLHttpRequest.prototype.send = function(body) {
     const xhr = this;
-    const url = xhr.__pddUrl || '';
-
-    if (url.toLowerCase().includes('order')) {
-      setPendingEndpoint(url, xhr.__pddMethod, null, body);
+    if (isOrderUrl(xhr.__pddUrl)) {
+      xhr.addEventListener('load', function() {
+        try {
+          const json = xhr.responseType === 'json' ? xhr.response : JSON.parse(xhr.responseText);
+          handleOrderResponse(json, makeEndpoint(xhr.__pddUrl, xhr.__pddMethod, xhr.__pddHeaders, body));
+        } catch(_) {}
+      });
     }
-
-    xhr.addEventListener('load', function() {
-      try {
-        const json = JSON.parse(xhr.responseText);
-        if (url.toLowerCase().includes('order')) {
-          const before = window.__pddOrders.length;
-          digObj(json, 0);
-          if (window.__pddOrders.length > before) confirmEndpoint();
-        }
-      } catch(_) {}
-    });
-
     return _origSend.apply(this, arguments);
   };
 
@@ -265,141 +283,99 @@
     return null;
   }
 
-  // ── Direct API fetch (cursor-based pagination) ────────────────────────────
-  window.__pddFetchAllPages = async function() {
+  // ── Collect orders from page state ────────────────────────────────────────
+  function harvest() {
+    try { if (window.rawData) digObj(window.rawData, 0); } catch(_) {}
+    let store = null;
+    try { store = window.__pddItemsStore(); } catch(_) {}
+    if (store && store.length) {
+      mergeOrders(store);
+    } else {
+      try { window.__pddFiberSearch(); } catch(_) {}
+      try { window.__pddPropsSearch(); } catch(_) {}
+    }
+    return store;
+  }
+
+  window.__pddStatus = function(cutoff) {
+    const store = harvest();
+    return {
+      count: window.__pddOrders.length,
+      reachedCutoff: listReachedCutoff(store && store.length ? store : window.__pddOrders, cutoff),
+    };
+  };
+
+  // Everything captured, newest first. Orders without a time stay on top.
+  window.__pddCollect = function() {
+    harvest();
+    const t = o => orderTs(o) || Infinity;
+    return window.__pddOrders.slice().sort((a, b) => (t(a) === t(b) ? 0 : t(b) - t(a)));
+  };
+
+  // ── Fill gaps: replay the order API from page 1 ───────────────────────────
+  // Scrolling already loaded the later pages, so this normally needs only a few
+  // requests. It stops at the cutoff or after 2 pages in a row with nothing new.
+  window.__pddFetchMissing = async function(cutoff) {
+    harvest();
+    await fetchFirstPageHTML();
+
     const ep = window.__pddApiEndpoint;
     if (!ep) {
-      console.log('[PDD Export] No API endpoint captured yet');
+      console.log('[PDD Export] No API endpoint captured, skipping replay');
       return window.__pddOrders.length;
     }
 
-    const __replayStartLen = window.__pddOrders.length;
-    console.log('[PDD Export] Replaying API to fetch all pages...');
-    console.log('[PDD Export] Endpoint:', ep.method, ep.url);
-    console.log('[PDD Export] Headers:', JSON.stringify(ep.headers));
-    console.log('[PDD Export] Body template:', ep.bodyTemplate);
-
     let cursor = null;
-    let pageNum = 1;
-    let emptyPages = 0;
-    let foundFirstBatch = false;
-    while (emptyPages < 2 && pageNum <= 100) {
+    let idlePages = 0;
+    for (let page = 1; page <= 100 && idlePages < 2; page++) {
       try {
-        let requestUrl = ep.url;
-        const requestOpts = {
-          method: ep.method,
-          headers: ep.headers,
-          credentials: 'include',
-        };
+        let url = ep.url;
+        const opts = { method: ep.method, headers: ep.headers, credentials: 'include' };
 
         if (ep.method === 'GET') {
-          const urlObj = new URL(requestUrl);
-          if (cursor) {
-            urlObj.searchParams.set('offset', String(cursor));
-            urlObj.searchParams.set('page', String(pageNum));
-          } else {
-            if (!urlObj.searchParams.has('offset')) {
-              urlObj.searchParams.set('page', String(pageNum));
-            }
-          }
-          requestUrl = urlObj.toString();
+          const u = new URL(url);
+          u.searchParams.set('page', String(page));
+          if (cursor) u.searchParams.set('offset', String(cursor));
+          else u.searchParams.delete('offset');
+          url = u.toString();
         } else {
-          let newBody = ep.bodyTemplate;
-          try {
-            const parsed = JSON.parse(newBody);
-            parsed.page = pageNum;
-            if (cursor !== null) {
-              parsed.offset = cursor;
-            } else {
-              delete parsed.offset;
-            }
-            newBody = JSON.stringify(parsed);
-          } catch(_) {
-            newBody = newBody.replace(/"page"\s*:\s*\d+/g, `"page":${pageNum}`);
-            if (cursor !== null) {
-              newBody = newBody.replace(/"offset"\s*:\s*"[^"]*"/g, `"offset":"${cursor}"`);
-              newBody = newBody.replace(/"offset"\s*:\s*\d+/g, `"offset":"${cursor}"`);
-            }
-          }
-          requestOpts.body = newBody;
+          const body = JSON.parse(ep.bodyTemplate);
+          body.page = page;
+          if (cursor) body.offset = cursor;
+          else delete body.offset;
+          opts.body = JSON.stringify(body);
         }
 
-        console.log('[PDD Export] Request page', pageNum, 'cursor:', cursor);
-        const res = await fetch(requestUrl, requestOpts);
-        const text = await res.text();
-        let json;
-        try { json = JSON.parse(text); } catch(_) { json = null; }
-        console.log('[PDD Export] Response status:', res.status);
-        if (json) {
-          const keys = Object.keys(json);
-          console.log('[PDD Export] Response keys:', JSON.stringify(keys));
-          const before = window.__pddOrders.length;
-          digObj(json, 0);
-          const added = window.__pddOrders.length - before;
-          const hadOrders = hasOrderArrays(json, 0);
+        const res = await _origFetch.call(window, url, opts);
+        const json = await res.json();
+        const before = window.__pddOrders.length;
+        digObj(json, 0);
+        const added = window.__pddOrders.length - before;
+        const list = findOrdersArray(json, 0);
+        console.log(`[PDD Export] Replay page ${page}: status ${res.status}, +${added} orders`);
 
-          const ordersArr = findOrdersArray(json, 0);
-          let nextCursor = null;
-          if (ordersArr && ordersArr.length > 0) {
-            const lastOrder = ordersArr[ordersArr.length - 1];
-            nextCursor = lastOrder.offset || lastOrder.sort_id || null;
-          }
+        if (!list) break;
+        if (listReachedCutoff(list, cutoff)) break;
+        idlePages = added === 0 ? idlePages + 1 : 0;
 
-          console.log(`[PDD Export] Page ${pageNum}: +${added} orders (hadOrders=${hadOrders}, nextCursor=${nextCursor})`);
-          if (added > 0) foundFirstBatch = true;
-          if (!hadOrders) {
-            emptyPages++;
-          } else {
-            emptyPages = 0;
-            if (foundFirstBatch && added === 0) {
-              console.log('[PDD Export] Found all new orders (gap only on first page), stopping early');
-              break;
-            }
-            cursor = nextCursor;
-            if (!nextCursor) {
-              console.log('[PDD Export] No cursor in last order, pagination may be incomplete');
-              break;
-            }
-          }
-        } else {
-          console.log('[PDD Export] Response (non-JSON):', text.slice(0, 200));
-          emptyPages++;
-        }
-
-        pageNum++;
+        const last = list[list.length - 1];
+        const next = last.offset || last.sort_id || last.sortId || null;
+        if (!next || next === cursor) break;
+        cursor = next;
         await new Promise(r => setTimeout(r, 300));
       } catch(e) {
-        console.warn('[PDD Export] API replay error at page', pageNum, ':', e);
+        console.warn('[PDD Export] Replay error at page', page, ':', e);
         break;
       }
     }
-
-    if (window.__pddOrders.length > __replayStartLen) {
-      const replayAdded = window.__pddOrders.splice(__replayStartLen);
-      window.__pddOrders = replayAdded.concat(window.__pddOrders);
-      window.__pddOrders._replayCount = replayAdded.length;
-      console.log(`[PDD Export] Moved ${replayAdded.length} API-replay orders to top`);
-    } else {
-      window.__pddOrders._replayCount = 0;
-    }
-    console.log(`[PDD Export] API replay done. Total: ${window.__pddOrders.length}`);
     return window.__pddOrders.length;
   };
 
-  // Harvest orders from PDD's internal state after page loads
-  setTimeout(() => {
-    try {
-      const store = window.__pddItemsStore && window.__pddItemsStore();
-      if (store && store.length > 0) {
-        window.__pddOrders = store;
-        window.__pddOrders._fromStore = true;
-        console.log(`[PDD Export] Loaded ${store.length} orders from itemsStore`);
-        return;
-      }
-    } catch(_) {}
-    try { window.__pddFiberSearch(); } catch(_) {}
-    try { window.__pddPropsSearch(); } catch(_) {}
-  }, 2000);
+  // Keep the first page early, before scrolling can change page state.
+  document.addEventListener('DOMContentLoaded', () => {
+    try { if (window.rawData) digObj(window.rawData, 0); } catch(_) {}
+  });
+  setTimeout(harvest, 2000);
 
-  console.log('[PDD Export] MAIN world v6 ready');
+  console.log('[PDD Export] MAIN world v7 ready');
 })();

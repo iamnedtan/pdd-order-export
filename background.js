@@ -1,4 +1,4 @@
-// Background service worker v6
+// Background service worker v7
 // Key fix: extract + format CSV entirely inside MAIN world, return only the string.
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -13,38 +13,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.action === 'get_order_count') {
+  if (msg.action === 'get_status') {
     chrome.scripting.executeScript({
       target: { tabId: msg.tabId },
       world: 'MAIN',
-      func: () => {
-        try {
-          const store = window.__pddItemsStore && window.__pddItemsStore();
-          if (store && store.length > 0) {
-            window.__pddOrders = store;
-            window.__pddOrders._fromStore = true;
-          }
-        } catch(_) {}
-        if (!window.__pddOrders._fromStore) {
-          try { window.__pddFiberSearch && window.__pddFiberSearch(); } catch(_) {}
-          try { window.__pddPropsSearch && window.__pddPropsSearch(); } catch(_) {}
-        }
-        return (window.__pddOrders || []).length;
-      }
-    }).then(r => sendResponse({ ok: true, count: r[0]?.result || 0 }))
+      func: (cutoff) => window.__pddStatus(cutoff),
+      args: [msg.cutoff ?? 0]
+    }).then(r => sendResponse({ ok: true, ...r[0]?.result }))
       .catch(err => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 
-  // Fetch all pages via API replay, then return count
-  if (msg.action === 'fetch_all_pages') {
+  // Fetch orders that scrolling did not capture, then return count
+  if (msg.action === 'fetch_missing') {
     chrome.scripting.executeScript({
       target: { tabId: msg.tabId },
       world: 'MAIN',
-      func: async () => {
-        try { await window.__pddFetchAllPages(); } catch(e) { console.warn(e); }
-        return (window.__pddOrders || []).length;
-      }
+      func: (cutoff) => window.__pddFetchMissing(cutoff),
+      args: [msg.cutoff ?? 0]
     }).then(r => sendResponse({ ok: true, count: r[0]?.result || 0 }))
       .catch(err => sendResponse({ ok: false, error: err.message }));
     return true;
@@ -74,19 +60,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
           }
 
-          try {
-            const store = window.__pddItemsStore && window.__pddItemsStore();
-            if (store && store.length > 0) { window.__pddOrders = store; window.__pddOrders._fromStore = true; }
-          } catch(_) {}
-          if (!window.__pddOrders?._fromStore) {
-            try { window.__pddFiberSearch && window.__pddFiberSearch(); } catch(_) {}
-            try { window.__pddPropsSearch && window.__pddPropsSearch(); } catch(_) {}
-          }
-
-          let orders = window.__pddOrders || [];
+          let orders = window.__pddCollect();
           if (!orders.length) return { ok: false, error: 'no_orders' };
-          const rc = orders._replayCount || 0;
-          if (rc > 0) { const replay = orders.splice(0, rc); window.__pddOrders = replay.concat(orders); orders = window.__pddOrders; }
           if (maxOrders > 0 && orders.length > maxOrders) orders = orders.slice(0, maxOrders);
 
           const cutoff = dateFilter > 0 ? Math.floor(Date.now() / 1000) - dateFilter * 86400 : 0;
