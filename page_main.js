@@ -100,10 +100,20 @@
     return { url: new URL(url, location.href).toString(), method: m, headers: h, bodyTemplate };
   }
 
+  // While orders scroll into view, the page also re-fetches them one at a time
+  // (type "refresh", key_word = order number). Those cannot be paged through.
+  function isListRequest(endpoint) {
+    if (endpoint.method === 'GET') return !new URL(endpoint.url).searchParams.get('key_word');
+    try {
+      const b = JSON.parse(endpoint.bodyTemplate);
+      return !b.key_word && b.type !== 'refresh';
+    } catch(_) { return false; }
+  }
+
   // Keep the latest request whose response really contained an order list.
   function handleOrderResponse(json, endpoint) {
     digObj(json, 0);
-    if (hasOrderArrays(json, 0)) window.__pddApiEndpoint = endpoint;
+    if (hasOrderArrays(json, 0) && isListRequest(endpoint)) window.__pddApiEndpoint = endpoint;
   }
 
   // ── Server-rendered first page ────────────────────────────────────────────
@@ -325,6 +335,7 @@
       return window.__pddOrders.length;
     }
 
+    // PDD pages by offset only; its own requests always send page 1.
     let cursor = null;
     let idlePages = 0;
     for (let page = 1; page <= 100 && idlePages < 2; page++) {
@@ -334,13 +345,11 @@
 
         if (ep.method === 'GET') {
           const u = new URL(url);
-          u.searchParams.set('page', String(page));
           if (cursor) u.searchParams.set('offset', String(cursor));
           else u.searchParams.delete('offset');
           url = u.toString();
         } else {
           const body = JSON.parse(ep.bodyTemplate);
-          body.page = page;
           if (cursor) body.offset = cursor;
           else delete body.offset;
           opts.body = JSON.stringify(body);

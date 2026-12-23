@@ -69,6 +69,18 @@ test('grocery order without top-level SN does not hide the list', async () => {
   assert.equal(ctx.__pddCollect().length, 4);
 });
 
+test('single-order refresh requests are not replayed', async () => {
+  const { ctx, requests } = load({ ssr: range(0, 30) });
+  await pageLoads(ctx, order(29).sort_id);
+  const listEndpoint = ctx.__pddApiEndpoint;
+  await ctx.fetch('/proxy/api/order_list', { method: 'POST', body: JSON.stringify({ page: 1, type: 'refresh', key_word: 'SN5' }) });
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(ctx.__pddApiEndpoint, listEndpoint);
+  requests.length = 0;
+  await ctx.__pddFetchMissing(0);
+  assert.ok(requests.every(r => !r.key_word));
+});
+
 test('does not modify the page own order list', async () => {
   const store = range(2, 12);
   const { ctx } = load({ store });
